@@ -35,7 +35,16 @@
     enabled: true,
     timeout: 30000,
     debug: false,
+    /** 'fetch'：浏览器直接把请求转给 proxyflow；'cookie'：只把 Session 写进 Cookie，由服务端转发（见 relay） */
+    mode: 'fetch',
+    /** Cookie 模式下个人 Session 的 Cookie 名，与 relay 的 DEFAULT_COOKIE_NAME 一致 */
+    cookieName: 'proxyflow_session',
+    /** Cookie 模式下个人 Session 的有效天数 */
+    maxAgeDays: 365,
   };
+
+  /** Session ID 只认字母、数字和 _ - . :（最长 128 位），与 relay 的校验一致 */
+  var SESSION_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 
   /** 保存原始 fetch，patch 后用于还原 */
   var _originalFetch = null;
@@ -254,22 +263,112 @@
     log('Unpatched global.fetch');
   }
 
+  // ─── Cookie 模式 ──────────────────────────────────────────────────────────────
+
+  function isCookieMode() {
+    return _config.mode === 'cookie';
+  }
+
+  /** 读 Cookie 里的个人 Session，没设置或格式不对时返回 undefined */
+  function readCookieSession() {
+    if (typeof document === 'undefined') return undefined;
+    var prefix = _config.cookieName + '=';
+    var items = document.cookie ? document.cookie.split(';') : [];
+    for (var i = 0; i < items.length; i++) {
+      var item = items[i].trim();
+      if (item.indexOf(prefix) !== 0) continue;
+      var value;
+      try {
+        value = decodeURIComponent(item.slice(prefix.length));
+      } catch (e) {
+        return undefined;
+      }
+      return SESSION_ID_PATTERN.test(value) ? value : undefined;
+    }
+    return undefined;
+  }
+
+  function writeCookie(value, maxAgeSeconds) {
+    var secure = typeof location !== 'undefined' && location.protocol === 'https:' ? '; secure' : '';
+    document.cookie = _config.cookieName + '=' + encodeURIComponent(value) +
+      '; path=/; max-age=' + maxAgeSeconds + '; samesite=lax' + secure;
+  }
+
+  /** Cookie 模式：写入个人 Session。浏览器请求立即生效，服务端渲染的请求刷新页面后生效 */
+  function enableCookieSession(sessionId) {
+    if (typeof document === 'undefined') throw new Error('proxyflow: Cookie 模式只能在浏览器中使用');
+    var id = String(sessionId == null ? '' : sessionId).trim();
+    if (!SESSION_ID_PATTERN.test(id)) {
+      throw new Error('proxyflow: Session ID 只能包含字母、数字和 _ - . :（最长 128 位）');
+    }
+    writeCookie(id, Math.round(_config.maxAgeDays * 24 * 60 * 60));
+    var message = '已开启 proxyflow（Session ' + id + '，' + _config.maxAgeDays +
+      ' 天内有效）。浏览器请求立即生效，服务端渲染的请求刷新页面后生效。';
+    log(message);
+    return message;
+  }
+
+  /** Cookie 模式：清除个人 Session */
+  function disableCookieSession() {
+    if (typeof document !== 'undefined') writeCookie('', 0);
+    var message = '已关闭 proxyflow，刷新页面后服务端渲染的请求恢复直连。';
+    log(message);
+    return message;
+  }
+
   // ─── 公共 API ─────────────────────────────────────────────────────────────────
 
-  var proxyflow = {
+  /**
+   * proxyflow 本身可以直接调用（Cookie 模式下的控制台用法）：
+   *   proxyflow('<Session ID>')  开启，等同 proxyflow.enable(id)
+   *   proxyflow()                查看当前 Session，等同 proxyflow.status()
+   */
+  var proxyflow = function (sessionId) {
+    if (!isCookieMode()) {
+      warn('proxyflow(sessionId) 只在 Cookie 模式下可用，请先调用 proxyflow.init({ mode: "cookie" })');
+      return undefined;
+    }
+    return sessionId === undefined ? readCookieSession() : enableCookieSession(sessionId);
+  };
+
+  Object.assign(proxyflow, {
 
     /**
      * 初始化 SDK
      *
      * @param {object} config
+     *   mode       {string}  'fetch'（默认）：浏览器直接转发；'cookie'：只管理 Cookie 里的个人 Session，由服务端转发
+     *
+     *   fetch 模式：
      *   serverUrl  {string}  proxyflow 后端地址，如 "http://localhost:9000"（必填）
      *   sessionId  {string}  设备 session ID，从 proxyflow 控制台扫码配对获取（必填）
      *   enabled    {boolean} 是否启用，默认 true
      *   timeout    {number}  请求超时毫秒，默认 30000
-     *   debug      {boolean} 打印调试日志，默认 false
      *   autoPatch  {boolean} 自动拦截全局 fetch，默认 false
+     *
+     *   cookie 模式：
+     *   cookieName {string}  个人 Session 的 Cookie 名，默认 'proxyflow_session'
+     *   maxAgeDays {number}  个人 Session 有效天数，默认 365
+     *   globalName {string|false} 挂到 window 上的名字，默认 'proxyflow'；false 不挂载
+     *
+     *   debug      {boolean} 打印调试日志，默认 false
      */
     init: function (config) {
+      config = config || {};
+      if (typeof config.debug !== 'undefined') _config.debug = !!config.debug;
+
+      if (config.mode === 'cookie') {
+        _config.mode = 'cookie';
+        if (config.cookieName) _config.cookieName = config.cookieName;
+        if (typeof config.maxAgeDays === 'number' && config.maxAgeDays > 0) _config.maxAgeDays = config.maxAgeDays;
+        var globalName = config.globalName === undefined ? 'proxyflow' : config.globalName;
+        if (globalName && typeof window !== 'undefined') window[globalName] = proxyflow;
+        if (config.autoPatch) warn('Cookie 模式由服务端转发，忽略 autoPatch');
+        log('Initialized in cookie mode. cookieName=' + _config.cookieName + ', session=' + (readCookieSession() || '(none)'));
+        return;
+      }
+
+      _config.mode = 'fetch';
       if (!config.serverUrl) throw new Error('proxyflow.init: serverUrl is required');
       if (!config.sessionId) throw new Error('proxyflow.init: sessionId is required');
 
@@ -277,7 +376,6 @@
       _config.sessionId = config.sessionId;
       if (typeof config.enabled !== 'undefined') _config.enabled = !!config.enabled;
       if (typeof config.timeout === 'number') _config.timeout = config.timeout;
-      if (typeof config.debug !== 'undefined') _config.debug = !!config.debug;
 
       // Capture the original fetch NOW, before autoPatch can overwrite it.
       // This prevents infinite loops when relayFetch falls back to globalThis.fetch
@@ -310,10 +408,32 @@
     unpatch: unpatch,
 
     /**
-     * 启用/禁用 SDK（不影响 patch 状态，只控制是否转发）。
+     * fetch 模式：启用转发（不影响 patch 状态）。
+     * Cookie 模式：enable('<Session ID>') 写入个人 Session，返回提示文案。
      */
-    enable: function () { _config.enabled = true; log('Enabled'); },
-    disable: function () { _config.enabled = false; log('Disabled'); },
+    enable: function (sessionId) {
+      if (isCookieMode()) return enableCookieSession(sessionId);
+      _config.enabled = true;
+      log('Enabled');
+    },
+
+    /**
+     * fetch 模式：禁用转发（不影响 patch 状态）。
+     * Cookie 模式：清除个人 Session，返回提示文案。
+     */
+    disable: function () {
+      if (isCookieMode()) return disableCookieSession();
+      _config.enabled = false;
+      log('Disabled');
+    },
+
+    /**
+     * 当前生效的 Session：Cookie 模式下是 Cookie 里的个人 Session，fetch 模式下是启用时的 sessionId；没有则 undefined。
+     */
+    status: function () {
+      if (isCookieMode()) return readCookieSession();
+      return _config.enabled && _config.sessionId ? _config.sessionId : undefined;
+    },
 
     /**
      * 返回当前配置的副本（用于调试）。
@@ -322,8 +442,8 @@
       return Object.assign({}, _config);
     },
 
-    version: '1.0.0',
-  };
+    version: '1.1.0',
+  });
 
   return proxyflow;
 });

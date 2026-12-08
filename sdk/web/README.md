@@ -336,18 +336,95 @@ PROXYFLOW_SESSION_ID=你的-SESSION-ID
 
 ---
 
+### 方式四：Cookie 模式（任何环境按浏览器开启，覆盖服务端渲染请求）
+
+适合 SSR 工程（Nuxt / Next）和需要在 test、线上排查的场景：每个人在**自己的浏览器控制台**设置自己的 Session，
+只影响这个浏览器；这个浏览器发出的请求和服务端渲染时发出的请求都经 proxyflow，在控制台一处看到全部请求，
+没有设置 Session 的用户完全不受影响。
+
+```
+浏览器控制台 proxyflow('<Session ID>')  ──► 写 Cookie proxyflow_session
+                                                │
+浏览器请求 /aigc-proxyflow/*（同源，带上 HttpOnly 登录 Cookie）
+   └─► 服务端路由 createRelayHandler ──┐
+服务端渲染请求（透传浏览器 Cookie）       ├─► 有 Session：POST proxyflow /api/relay（mock 或透传真实后端）
+   └─► createRelayFetch ───────────────┘    没有 Session：直接请求真实后端
+```
+
+接入分三步（以 Nuxt 为例，Next 同理）：
+
+**1. 浏览器开启 Cookie 模式**（如 `plugins/proxyflow.client.ts`）
+
+```typescript
+import proxyflow from '@proxyflow/web-sdk';
+
+export default defineNuxtPlugin(() => {
+  proxyflow.init({ mode: 'cookie' }); // 挂上 window.proxyflow；不 patch fetch，不请求 proxyflow
+});
+```
+
+控制台用法：
+
+```js
+proxyflow('<Session ID>')   // 开启；浏览器请求立即生效，服务端渲染的请求刷新页面后生效
+proxyflow()                 // 查看当前 Session，没开启返回 undefined
+proxyflow.disable()         // 关闭
+```
+
+**2. 服务端转发路由**（如 `server/routes/aigc-proxyflow/[...path].ts`）
+
+```typescript
+import { createRelayHandler } from '@proxyflow/web-sdk/relay';
+
+const relay = createRelayHandler({
+  targetEnv: 'https://qa.example.com',        // 真实后端
+  prefix: '/aigc-proxyflow',                  // 去掉路由前缀
+  rewritePrefix: '/aigc',                     // /aigc-proxyflow/x → https://qa.example.com/aigc/x
+  proxyflowUrl: 'https://proxyflow.example.com', // 不传则读 PROXYFLOW_URL，再默认 http://172.31.0.8:9000
+  sessionId: undefined,                       // 只认浏览器 Cookie，不用环境变量里的 Session
+});
+
+export default defineEventHandler((event) => relay(toWebRequest(event)));
+```
+
+业务请求在 `proxyflow.status()` 有值时，把 `/aigc/x` 改走 `/aigc-proxyflow/x` 即可。
+带文件的 multipart / 二进制请求不经 proxyflow，直接请求真实后端（信封只支持字符串 body）。
+
+**3. 服务端渲染请求**：用 `createRelayFetch` 包一层 fetch，按进来的请求 Cookie 决定是否转发
+
+```typescript
+import { createRelayFetch, getSessionFromCookie } from '@proxyflow/web-sdk/relay';
+import { createFetch } from 'ofetch';
+
+const cookie = useRequestHeaders(['cookie']).cookie;
+const $fetch = createFetch({
+  fetch: createRelayFetch({
+    sessionId: getSessionFromCookie(cookie), // 没有个人 Session 时为 undefined，直接请求原地址
+    proxyflowUrl: 'https://proxyflow.example.com',
+  }),
+});
+```
+
+> ⚠️ 转发记录里会带上请求头中的登录 Cookie / 凭证（个人 Session 的 Cookie 本身会被去掉，不发给业务后端），调试完记得 `proxyflow.disable()`。
+
+---
+
 ---
 
 ## 初始化参数
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `serverUrl` | string | ✅ | proxyflow 后端地址，如 `http://localhost:9000` |
-| `sessionId` | string | ✅ | 设备 session ID，从控制台配对页面获取 |
-| `enabled` | boolean | | 是否启用 SDK，默认 `true` |
-| `timeout` | number | | 请求超时毫秒，默认 `30000` |
+| `mode` | `'fetch'` \| `'cookie'` | | 默认 `'fetch'`：浏览器直接转发；`'cookie'`：只管理 Cookie 里的个人 Session，见「方式四」 |
+| `serverUrl` | string | fetch 模式 ✅ | proxyflow 后端地址，如 `http://localhost:9000` |
+| `sessionId` | string | fetch 模式 ✅ | 设备 session ID，从控制台配对页面获取 |
+| `enabled` | boolean | | fetch 模式：是否启用 SDK，默认 `true` |
+| `timeout` | number | | fetch 模式：请求超时毫秒，默认 `30000` |
+| `autoPatch` | boolean | | fetch 模式：初始化时自动 patch `fetch`，默认 `false` |
+| `cookieName` | string | | cookie 模式：个人 Session 的 Cookie 名，默认 `proxyflow_session`，需与服务端一致 |
+| `maxAgeDays` | number | | cookie 模式：个人 Session 有效天数，默认 `365` |
+| `globalName` | string \| false | | cookie 模式：挂到 `window` 上的名字，默认 `proxyflow`；`false` 不挂载 |
 | `debug` | boolean | | 打印调试日志，默认 `false` |
-| `autoPatch` | boolean | | 初始化时自动 patch `fetch`，默认 `false` |
 
 ---
 
@@ -366,10 +443,29 @@ PROXYFLOW_SESSION_ID=你的-SESSION-ID
 恢复原始 `fetch`，停止拦截。
 
 ### `proxyflow.enable()` / `proxyflow.disable()`
-动态启用或禁用 SDK（不影响 patch 状态，只控制是否转发）。
+fetch 模式：动态启用或禁用 SDK（不影响 patch 状态，只控制是否转发）。
+cookie 模式：`enable('<Session ID>')` 写入个人 Session，`disable()` 清除，都返回提示文案。
+
+### `proxyflow(sessionId?)` / `proxyflow.status()`
+cookie 模式的控制台用法：`proxyflow('<Session ID>')` 等同 `enable(id)`；`proxyflow()` 等同 `status()`，返回当前 Session。
+`status()` 在 fetch 模式下返回启用中的 `sessionId`。
 
 ### `proxyflow.getConfig()`
 返回当前配置的副本，用于调试。
+
+### `@proxyflow/web-sdk/relay`（服务端）
+
+| 导出 | 说明 |
+|------|------|
+| `relayToProxyflow(req, res, options)` | Node req/res 转发，见「方式三」 |
+| `proxyflowPlugin(options)` | Vite 插件，见「方式三」 |
+| `createRelayHandler(options)` | Web 标准 `Request → Response` 转发路由：Cookie 个人 Session 优先，其次 `sessionId`，都没有时按 `fallback`（`'direct'` 直连 `targetEnv` / `'reject'` 返回 404）。参数 `targetEnv`、`prefix`、`rewritePrefix`、`cookieName`、`sessionId`、`proxyflowUrl`、`fallback`、`timeout` |
+| `relayFetch(input, init?, options?)` / `createRelayFetch(options?)` | 与 fetch 签名兼容的转发，给服务端渲染的请求库用；没有 `sessionId` 或请求体是二进制时直接请求原地址 |
+| `getSessionFromCookie(cookieHeader, cookieName?)` | 从 Cookie 头取个人 Session，格式不对返回 `undefined` |
+| `isValidSessionId(value)` / `rewriteSetCookie(cookie, options?)` | 校验 Session ID / 改写上游 Set-Cookie |
+| `DEFAULT_COOKIE_NAME` / `DEFAULT_PROXYFLOW_URL` | `'proxyflow_session'` / `'http://172.31.0.8:9000'` |
+
+`sessionId` 参数不传时读 `process.env.PROXYFLOW_SESSION_ID`；显式传 `undefined` 表示不用环境变量。
 
 ---
 
@@ -437,8 +533,8 @@ proxyflow.enable();   // 重新启用
 sdk/web/
 ├── proxyflow-web-sdk.js    # SDK 主文件（UMD，支持 script 标签和 require）
 ├── proxyflow-web-sdk.d.ts  # TypeScript 类型定义
-├── proxyflow-relay.mjs     # Dev Server / BFF 转发（ESM），对应 @proxyflow/web-sdk/relay
-├── proxyflow-relay.cjs     # 同上（CommonJS），逻辑与 .mjs 保持一致
+├── proxyflow-relay.cjs     # 服务端转发（CommonJS），对应 @proxyflow/web-sdk/relay，逻辑只维护这一份
+├── proxyflow-relay.mjs     # 同上（ESM），直接转出 .cjs 的实现
 ├── proxyflow-relay.d.ts    # 转发工具类型定义
 ├── package.json
 └── README.md              # 本文档
@@ -447,6 +543,15 @@ sdk/web/
 ---
 
 ## 更新日志
+
+### 1.1.0
+
+- **新增** 浏览器 SDK Cookie 模式：`proxyflow.init({ mode: 'cookie' })` 后在控制台 `proxyflow('<Session ID>')` / `proxyflow()` / `proxyflow.disable()` 管理个人 Session（Cookie `proxyflow_session`），只影响当前浏览器，任何环境可用。`proxyflow` 本身变为可调用函数，原有方法不变。
+- **新增** `proxyflow.status()`。
+- **新增** relay：`createRelayHandler`（Web 标准 Request → Response 转发路由，按 Cookie 个人 Session 转发，没有 Session 时直连或 404）、`relayFetch` / `createRelayFetch`（fetch 兼容，服务端渲染请求用）、`getSessionFromCookie`、`isValidSessionId`、`rewriteSetCookie`、`DEFAULT_COOKIE_NAME`、`DEFAULT_PROXYFLOW_URL`。
+- **调整** 改写 `Set-Cookie` 时，`Domain` 与当前访问的 host 匹配则保留（之前一律去掉）；localhost 等对不上的地址仍去掉。
+- **调整** relay 的 `.mjs` 改为直接转出 `.cjs`，逻辑只维护一份。
+- **修复** 类型声明同时写了 `export default` 和 `export =`（TS 不允许），去掉 `export =`。
 
 ### 1.0.3
 
