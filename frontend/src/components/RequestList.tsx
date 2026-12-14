@@ -1,10 +1,27 @@
 import { useStore } from '../store/useStore';
 import { getStatusColor, getStatusColorClass, getMethodColor, resolveRequestDeviceInfo } from '../types';
 import type { DeviceSession, RequestLog } from '../types';
-import { Trash2, Filter, X, CheckSquare, Square, Search, RefreshCw, Smartphone, Terminal } from 'lucide-react';
-import { useState, useEffect, useMemo } from 'react';
+import { Trash2, Filter, X, CheckSquare, Square, Search, RefreshCw, Smartphone, Terminal, EyeOff, Plus } from 'lucide-react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { requestsApi } from '../api/client';
 import CustomSelect from './CustomSelect';
+
+function extractRequestPathname(req: Pick<RequestLog, 'url' | 'path'>): string {
+  try {
+    return new URL(req.url).pathname;
+  } catch {
+    const raw = req.path || req.url;
+    const qIdx = raw.indexOf('?');
+    return qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+  }
+}
+
+function matchesExcludedPath(req: Pick<RequestLog, 'url' | 'path'>, pattern: string): boolean {
+  const q = pattern.trim().toLowerCase();
+  if (!q) return false;
+  const pathname = extractRequestPathname(req).toLowerCase();
+  return pathname.includes(q) || req.url.toLowerCase().includes(q);
+}
 
 interface RequestListProps {
   onSelectRequest: (id: number) => void;
@@ -21,13 +38,17 @@ const STATUS_CHIPS = [
 
 export default function RequestList({ onSelectRequest }: RequestListProps) {
   const {
-    requests, selectedRequestId, setSelectedRequestId, filters, setFilter, clearFilters,
-    selectedForDiagnosis, toggleDiagnosisSelection, clearDiagnosisSelection, devices
+    requests, selectedRequestId, filters, setFilter, clearFilters,
+    excludedPaths, addExcludedPath, removeExcludedPath, clearExcludedPaths,
+    selectedForDiagnosis, toggleDiagnosisSelection, devices
   } = useStore();
   const [clearLoading, setClearLoading] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showExcludeBar, setShowExcludeBar] = useState(false);
+  const [excludeInput, setExcludeInput] = useState('');
+  const excludeInputRef = useRef<HTMLInputElement>(null);
   const [disablingId, setDisablingId] = useState<number | null>(null);
-  const [toastMsg, setToastMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const [toastMsg, setToastMsg] = useState<{ text: string; type: 'success' | 'error'; undoPath?: string } | null>(null);
   const setRequests = useStore((s) => s.setRequests);
   const setDevices = useStore((s) => s.setDevices);
 
@@ -62,7 +83,40 @@ export default function RequestList({ onSelectRequest }: RequestListProps) {
     }
   };
 
-  const filteredRequests = requests.filter((req) => {
+  const handleExcludePath = (rawPath: string) => {
+    const normalized = rawPath.trim();
+    if (!normalized) return;
+    const alreadyExists = excludedPaths.some(
+      (p) => p.toLowerCase() === normalized.toLowerCase()
+    );
+    if (alreadyExists) {
+      setExcludeInput('');
+      return;
+    }
+    addExcludedPath(normalized);
+    setExcludeInput('');
+    setToastMsg({
+      text: `已临时屏蔽路径: ${normalized}`,
+      type: 'success',
+      undoPath: normalized,
+    });
+    setTimeout(
+      () => setToastMsg((curr) => (curr?.undoPath === normalized ? null : curr)),
+      4000
+    );
+  };
+
+  const handleToggleExcludeBar = () => {
+    setShowExcludeBar((prev) => {
+      const next = !prev;
+      if (next) {
+        setTimeout(() => excludeInputRef.current?.focus(), 0);
+      }
+      return next;
+    });
+  };
+
+  const baseFilteredRequests = requests.filter((req) => {
     if (filters.url) {
       const q = filters.url.toLowerCase();
       const urlMatches = req.url.toLowerCase().includes(q);
@@ -90,6 +144,13 @@ export default function RequestList({ onSelectRequest }: RequestListProps) {
     }
     return true;
   });
+
+  const filteredRequests = excludedPaths.length > 0
+    ? baseFilteredRequests.filter(
+        (req) => !excludedPaths.some((pattern) => matchesExcludedPath(req, pattern))
+      )
+    : baseFilteredRequests;
+  const hiddenByExcludedCount = baseFilteredRequests.length - filteredRequests.length;
 
   const deviceFilterOptions = useMemo(() => {
     const knownIds = new Set(devices.map((d) => d.session_id));
@@ -127,7 +188,7 @@ export default function RequestList({ onSelectRequest }: RequestListProps) {
     ];
   }, [devices, requests]);
 
-  const hasActiveFilters = Object.values(filters).some(Boolean);
+  const hasActiveFilters = Object.values(filters).some(Boolean) || excludedPaths.length > 0;
 
   const handleClear = async () => {
     setClearLoading(true);
@@ -168,6 +229,19 @@ export default function RequestList({ onSelectRequest }: RequestListProps) {
               </button>
             )}
           </div>
+
+          <button
+            onClick={handleToggleExcludeBar}
+            className={`flex items-center gap-1 p-1.5 rounded-lg border transition-colors text-[11px] font-mono ${
+              showExcludeBar || excludedPaths.length > 0
+                ? 'bg-amber-500/15 border-amber-500/40 text-amber-400'
+                : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200 hover:bg-slate-700'
+            }`}
+            title="屏蔽指定路径 (Exclude paths)"
+          >
+            <EyeOff size={13} />
+            {excludedPaths.length > 0 && <span className="leading-none">{excludedPaths.length}</span>}
+          </button>
 
           <button
             onClick={() => setShowAdvanced((v) => !v)}
@@ -245,6 +319,85 @@ export default function RequestList({ onSelectRequest }: RequestListProps) {
           </div>
         </div>
 
+        {/* Exclude Path Input Bar */}
+        {showExcludeBar && (
+          <div className="pt-2 border-t border-slate-800/80 flex items-center gap-2">
+            <span className="text-[11px] text-slate-500 shrink-0 flex items-center gap-1">
+              <EyeOff size={11} className="text-amber-400" />
+              屏蔽路径:
+            </span>
+            <form
+              className="flex-1 flex items-center gap-1.5 min-w-0"
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleExcludePath(excludeInput);
+              }}
+            >
+              <input
+                ref={excludeInputRef}
+                type="text"
+                value={excludeInput}
+                onChange={(e) => setExcludeInput(e.target.value)}
+                placeholder="输入要排除的路径或关键词，按 Enter 添加 (如 /api/heartbeat)"
+                className="input-field flex-1 text-xs py-1 px-2.5 min-w-0"
+              />
+              <button
+                type="submit"
+                disabled={!excludeInput.trim()}
+                className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-amber-400 text-xs font-medium transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                添加
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* Active Excluded Paths Chips */}
+        {excludedPaths.length > 0 && (
+          <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-amber-400 flex items-center gap-1 shrink-0">
+              <EyeOff size={11} />
+              已屏蔽:
+            </span>
+            {excludedPaths.map((pattern) => (
+              <span
+                key={pattern}
+                title={`已屏蔽包含 "${pattern}" 的请求，点击 × 恢复展示`}
+                className="inline-flex items-center gap-1 max-w-[260px] pl-2 pr-1 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/30 text-amber-400 text-[11px] font-mono"
+              >
+                <span className="truncate">{pattern}</span>
+                <button
+                  type="button"
+                  onClick={() => removeExcludedPath(pattern)}
+                  className="p-0.5 rounded hover:bg-amber-500/20 transition-colors shrink-0"
+                  title={`恢复展示 ${pattern}`}
+                >
+                  <X size={10} />
+                </button>
+              </span>
+            ))}
+            {!showExcludeBar && (
+              <button
+                type="button"
+                onClick={handleToggleExcludeBar}
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-400 hover:text-slate-200 text-[11px] transition-colors"
+                title="添加更多屏蔽路径"
+              >
+                <Plus size={10} />
+                添加
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={clearExcludedPaths}
+              className="ml-auto text-[11px] text-slate-400 hover:text-amber-400 transition-colors shrink-0"
+              title="清空所有已屏蔽路径"
+            >
+              恢复全部
+            </button>
+          </div>
+        )}
+
         {/* Advanced Filter: Devices */}
         {showAdvanced && (
           <div className="pt-2 border-t border-slate-800/80 flex items-center gap-2">
@@ -262,22 +415,41 @@ export default function RequestList({ onSelectRequest }: RequestListProps) {
 
       {/* Toast Notification */}
       {toastMsg && (
-        <div className={`px-3 py-1.5 text-xs flex items-center justify-between border-b transition-all ${
+        <div className={`px-3 py-1.5 text-xs flex items-center justify-between gap-2 border-b transition-all ${
           toastMsg.type === 'success'
             ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
             : 'bg-red-500/15 border-red-500/30 text-red-300'
         }`}>
-          <span>{toastMsg.text}</span>
-          <button onClick={() => setToastMsg(null)} className="hover:opacity-75 p-0.5">
-            <X size={12} />
-          </button>
+          <span className="truncate">{toastMsg.text}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            {toastMsg.undoPath && (
+              <button
+                type="button"
+                onClick={() => {
+                  removeExcludedPath(toastMsg.undoPath!);
+                  setToastMsg(null);
+                }}
+                className="px-1.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 font-medium transition-colors"
+              >
+                撤销
+              </button>
+            )}
+            <button onClick={() => setToastMsg(null)} className="hover:opacity-75 p-0.5">
+              <X size={12} />
+            </button>
+          </div>
         </div>
       )}
 
       {/* Request items count & list */}
       <div className="flex items-center justify-between px-3 py-1.5 bg-slate-950/60 text-[11px] text-slate-500 border-b border-slate-800">
-        <span>Showing {filteredRequests.length} of {requests.length} requests</span>
-        {hasActiveFilters && <span className="text-cyan-400 font-medium">Filtered</span>}
+        <div className="flex items-center gap-2 min-w-0">
+          <span>Showing {filteredRequests.length} of {requests.length} requests</span>
+          {hiddenByExcludedCount > 0 && (
+            <span className="text-amber-400">· 已屏蔽隐藏 {hiddenByExcludedCount} 条</span>
+          )}
+        </div>
+        {hasActiveFilters && <span className="text-cyan-400 font-medium shrink-0">Filtered</span>}
       </div>
 
       <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0">
@@ -301,6 +473,7 @@ export default function RequestList({ onSelectRequest }: RequestListProps) {
               onClick={() => onSelectRequest(req.id)}
               onDiagnosisToggle={() => toggleDiagnosisSelection(req.id)}
               onDisableMock={() => handleDisableMock(req)}
+              onExcludePath={() => handleExcludePath(extractRequestPathname(req))}
             />
           ))
         )}
@@ -318,6 +491,7 @@ interface RequestItemProps {
   onClick: () => void;
   onDiagnosisToggle: () => void;
   onDisableMock: () => void;
+  onExcludePath: () => void;
 }
 
 function RequestItem({
@@ -329,6 +503,7 @@ function RequestItem({
   onClick,
   onDiagnosisToggle,
   onDisableMock,
+  onExcludePath,
 }: RequestItemProps) {
   const statusColor = getStatusColor(req.response_status);
   void statusColor;
@@ -343,6 +518,7 @@ function RequestItem({
   } catch {
     displayPath = req.url;
   }
+  const pathname = extractRequestPathname(req);
 
   let isRed = false;
   let businessCode: string | number | undefined = undefined;
@@ -431,9 +607,26 @@ function RequestItem({
         )}
       </div>
 
-      {/* Path */}
-      <div className={`${isRed ? 'text-red-400 font-semibold' : 'text-slate-300'} truncate font-mono text-[12px] flex-1 min-w-0`} title={displayPath}>
-        {displayPath}
+      {/* Path & Quick Exclude */}
+      <div className="flex items-center gap-2 flex-1 min-w-0">
+        <div
+          className={`${isRed ? 'text-red-400 font-semibold' : 'text-slate-300'} truncate font-mono text-[12px] min-w-0`}
+          title={displayPath}
+        >
+          {displayPath}
+        </div>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onExcludePath();
+          }}
+          title={`临时屏蔽此路径: ${pathname}`}
+          className="opacity-0 group-hover:opacity-100 focus:opacity-100 shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] text-slate-400 hover:text-amber-400 bg-slate-800/90 hover:bg-amber-500/15 border border-slate-700/80 hover:border-amber-500/40 transition-all cursor-pointer"
+        >
+          <EyeOff size={10} />
+          <span>屏蔽</span>
+        </button>
       </div>
 
       {/* Trailing details */}

@@ -48,6 +48,12 @@ interface AppState {
   };
   setFilter: (key: string, value: string) => void;
   clearFilters: () => void;
+
+  // Temporarily excluded request paths
+  excludedPaths: string[];
+  addExcludedPath: (path: string) => void;
+  removeExcludedPath: (path: string) => void;
+  clearExcludedPaths: () => void;
 }
 
 export const useStore = create<AppState>()(
@@ -109,15 +115,38 @@ export const useStore = create<AppState>()(
       })),
       clearFilters: () => set({
         filters: { url: '', method: '', status: '', sessionId: '', startTime: '', endTime: '' },
+        excludedPaths: [],
       }),
+
+      // Excluded paths
+      excludedPaths: [],
+      addExcludedPath: (path) => set((state) => {
+        const normalized = path.trim();
+        if (!normalized) return state;
+        const exists = state.excludedPaths.some(
+          (p) => p.toLowerCase() === normalized.toLowerCase()
+        );
+        if (exists) return state;
+        return { excludedPaths: [...state.excludedPaths, normalized] };
+      }),
+      removeExcludedPath: (path) => set((state) => ({
+        excludedPaths: state.excludedPaths.filter((p) => p !== path),
+      })),
+      clearExcludedPaths: () => set({ excludedPaths: [] }),
     }),
     {
       name: 'proxyflow-storage',
-      version: 2,
+      version: 3,
       migrate: (persistedState: unknown, version: number) => {
         const state = (persistedState as Record<string, unknown>) || {};
         if (version < 2) {
-          return { ...state, theme: 'dark' };
+          return { ...state, theme: 'dark', excludedPaths: [] };
+        }
+        if (version < 3) {
+          return {
+            ...state,
+            excludedPaths: Array.isArray(state.excludedPaths) ? state.excludedPaths : [],
+          };
         }
         return state;
       },
@@ -125,6 +154,7 @@ export const useStore = create<AppState>()(
         user: state.user,
         token: state.token,
         theme: state.theme,
+        excludedPaths: state.excludedPaths,
       }),
     }
   )
