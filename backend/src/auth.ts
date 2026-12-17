@@ -2,7 +2,7 @@ import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
-import { getDb, recordMcpCallStats } from './db';
+import { getDb, recordMcpCallStats, normalizeMcpToolName } from './db';
 
 const SECRET_KEY = process.env.JWT_SECRET || 'proxyflow-secret-key-change-in-production-2024';
 const TOKEN_EXPIRY = '30d';
@@ -269,7 +269,7 @@ function resolveMcpCallInfo(req: Request, userId: number): {
   }
 
   return {
-    toolName: headerTool || `${method.toLowerCase()}_${fullPath.replace(/^\/api\//, '').replace(/\//g, '_')}`,
+    toolName: headerTool || normalizeMcpToolName(`${method.toLowerCase()}_${fullPath.replace(/^\/api\//, '').replace(/\//g, '_')}`),
     targetEndpoint: cleanTargetEndpoint(body['url_pattern'] || query['url_pattern'] || fullPath),
     targetMethod: cleanTargetMethod(body['method'] || query['method'] || method),
   };

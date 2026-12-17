@@ -40,6 +40,7 @@ export function initializeDb(): void {
   syncSchema(database);
   backfillStatsRollupIfNeeded(database);
   backfillMcpStatsIfNeeded(database);
+  normalizeHistoricalMcpToolNamesIfNeeded(database);
 }
 
 function syncSchema(database: Database): void {
@@ -316,6 +317,54 @@ export function backfillMcpStatsIfNeeded(database: Database = getDb()): void {
   }
 }
 
+
+const HTTP_METHOD_PREFIX_PATTERN = /^(get|post|put|patch|delete|head|options)_/i;
+const DYNAMIC_TOKEN_SEGMENT_PATTERN = /^(?:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})$/i;
+const DYNAMIC_ID_PLACEHOLDER = "id";
+
+let hasNormalizedHistoricalMcpTools = false;
+
+/**
+ * 归一化兜底生成的 MCP 工具名，将路径中的数字或长随机 ID 段替换为统一占位符
+ */
+export function normalizeMcpToolName(rawToolName: string): string {
+  const trimmed = rawToolName.trim();
+  if (!trimmed || !HTTP_METHOD_PREFIX_PATTERN.test(trimmed)) {
+    return trimmed;
+  }
+  return trimmed
+    .split("_")
+    .map((segment, index) => (index > 0 && DYNAMIC_TOKEN_SEGMENT_PATTERN.test(segment) ? DYNAMIC_ID_PLACEHOLDER : segment))
+    .join("_");
+}
+
+/**
+ * 归并历史 stats_mcp_calls 中包含具体 ID 的兜底接口名，避免统计视图被散落 ID 撑爆
+ */
+export function normalizeHistoricalMcpToolNamesIfNeeded(database: Database = getDb()): void {
+  if (hasNormalizedHistoricalMcpTools) return;
+  try {
+    const distinctTools = database.prepare("SELECT DISTINCT tool_name FROM stats_mcp_calls").all() as Array<{ tool_name: string }>;
+    const updates = distinctTools
+      .map((row) => ({ raw: row.tool_name, normalized: normalizeMcpToolName(row.tool_name) }))
+      .filter((item) => item.normalized !== item.raw);
+
+    if (updates.length > 0) {
+      const updateStmt = database.prepare("UPDATE stats_mcp_calls SET tool_name = ? WHERE tool_name = ?");
+      const tx = database.transaction(() => {
+        for (const item of updates) {
+          updateStmt.run(item.normalized, item.raw);
+        }
+      });
+      tx();
+      console.log(`[db] ✅ Normalized ${updates.length} historical MCP tool names in stats_mcp_calls.`);
+    }
+    hasNormalizedHistoricalMcpTools = true;
+  } catch (err) {
+    console.error("[db] Error normalizing historical MCP tool names:", err);
+  }
+}
+
 /**
  * 每次通过 MCP API Token (pf_...) 调用工具接口时实时记录调用统计
  */
@@ -343,7 +392,7 @@ export function recordMcpCallStats(params: {
       params.userId,
       params.tokenId,
       params.tokenName || '',
-      params.toolName,
+      normalizeMcpToolName(params.toolName),
       params.targetEndpoint || '',
       (params.targetMethod || 'ANY').toUpperCase(),
       params.statusCode || 200,

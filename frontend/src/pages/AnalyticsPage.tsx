@@ -50,7 +50,37 @@ const MCP_TOOL_META: Record<string, { label: string; badge: string; barColor: st
     badge: 'bg-red-500/15 text-red-400 border-red-500/25',
     barColor: 'bg-red-500',
   },
+  list_sessions: {
+    label: '列出设备会话',
+    badge: 'bg-slate-800 text-slate-300 border-slate-700',
+    barColor: 'bg-slate-500',
+  },
+  get_or_create_session: {
+    label: '获取/创建会话',
+    badge: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/25',
+    barColor: 'bg-indigo-500',
+  },
+  share_request: {
+    label: '分享抓包记录',
+    badge: 'bg-sky-500/15 text-sky-300 border-sky-500/25',
+    barColor: 'bg-sky-500',
+  },
+  list_shared_requests: {
+    label: '列出分享记录',
+    badge: 'bg-slate-800 text-slate-300 border-slate-700',
+    barColor: 'bg-slate-500',
+  },
+  get_shared_request: {
+    label: '获取分享详情',
+    badge: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/25',
+    barColor: 'bg-cyan-500',
+  },
 };
+
+/** 单个开发者卡片默认展示的 MCP 工具标签上限 */
+const MAX_VISIBLE_USER_TOOLS = 6;
+/** Tool Breakdown 面板默认展示的接口条数上限 */
+const MAX_VISIBLE_TOOL_BREAKDOWN = 10;
 
 const RANGE_OPTIONS = [
   { value: '7', label: '最近 7 天' },
@@ -123,6 +153,8 @@ export default function AnalyticsPage() {
   const [userPageSize, setUserPageSize] = useState(10);
   const [mcpUserPage, setMcpUserPage] = useState(1);
   const mcpUserPageSize = 4;
+  const [expandedMcpUserIds, setExpandedMcpUserIds] = useState<Record<number, boolean>>({});
+  const [showAllMcpTools, setShowAllMcpTools] = useState(false);
 
   // Measure exact pixel width of chart container for 1:1 crisp SVG rendering
   const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -1085,29 +1117,51 @@ export default function AnalyticsPage() {
                               </div>
                             </div>
 
-                            {u.top_tools.length > 0 && (
-                              <div className="flex flex-wrap items-center gap-1.5 mt-2.5 pt-2 border-t border-slate-800/70">
-                                {u.top_tools.map((t) => {
-                                  const meta = MCP_TOOL_META[t.tool_name];
-                                  return (
-                                    <span
-                                      key={t.tool_name}
-                                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono ${
-                                        meta?.badge || 'bg-slate-800 text-slate-300 border-slate-700'
-                                      }`}
+                            {u.top_tools.length > 0 && (() => {
+                              const isExpanded = !!expandedMcpUserIds[u.user_id];
+                              const hasMoreTools = u.top_tools.length > MAX_VISIBLE_USER_TOOLS;
+                              const visibleTools = isExpanded
+                                ? u.top_tools
+                                : u.top_tools.slice(0, MAX_VISIBLE_USER_TOOLS);
+                              const hiddenCount = u.top_tools.length - MAX_VISIBLE_USER_TOOLS;
+                              return (
+                                <div className="flex flex-wrap items-center gap-1.5 mt-2.5 pt-2 border-t border-slate-800/70">
+                                  {visibleTools.map((t) => {
+                                    const meta = MCP_TOOL_META[t.tool_name];
+                                    return (
+                                      <span
+                                        key={t.tool_name}
+                                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono ${
+                                          meta?.badge || 'bg-slate-800 text-slate-300 border-slate-700'
+                                        }`}
+                                      >
+                                        <span>{t.tool_name}</span>
+                                        <span className="opacity-75">×{t.count}</span>
+                                      </span>
+                                    );
+                                  })}
+                                  {hasMoreTools && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedMcpUserIds((prev) => ({
+                                          ...prev,
+                                          [u.user_id]: !prev[u.user_id],
+                                        }))
+                                      }
+                                      className="inline-flex items-center px-1.5 py-0.5 rounded border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-[10px] font-mono text-slate-300 transition-colors"
                                     >
-                                      <span>{t.tool_name}</span>
-                                      <span className="opacity-75">×{t.count}</span>
+                                      {isExpanded ? '收起' : `+${hiddenCount} 个`}
+                                    </button>
+                                  )}
+                                  {u.last_used_at && (
+                                    <span className="ml-auto text-[10px] font-mono text-slate-400">
+                                      {rel.label || u.last_used_at.slice(5, 16)}
                                     </span>
-                                  );
-                                })}
-                                {u.last_used_at && (
-                                  <span className="ml-auto text-[10px] font-mono text-slate-400">
-                                    {rel.label || u.last_used_at.slice(5, 16)}
-                                  </span>
-                                )}
-                              </div>
-                            )}
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </div>
                         );
                       })}
@@ -1161,44 +1215,66 @@ export default function AnalyticsPage() {
                 </div>
                 {data.mcp_stats.tool_distribution.length === 0 ? (
                   <div className="py-8 text-center text-xs text-slate-500">暂无 MCP 接口调用记录</div>
-                ) : (
-                  <div className="space-y-3">
-                    {data.mcp_stats.tool_distribution.map((item) => {
-                      const meta = MCP_TOOL_META[item.tool_name];
-                      const pct =
-                        data.mcp_stats && data.mcp_stats.total_calls > 0
-                          ? Math.round((item.count / data.mcp_stats.total_calls) * 100)
-                          : 0;
-                      return (
-                        <div key={item.tool_name} className="space-y-1.5">
-                          <div className="flex items-center justify-between text-xs">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="font-mono font-semibold text-slate-200">
-                                {item.tool_name}
-                              </span>
-                              {meta && (
-                                <span className="text-[11px] text-slate-400 truncate">
-                                  {meta.label}
-                                </span>
-                              )}
+                ) : (() => {
+                  const allTools = data.mcp_stats.tool_distribution;
+                  const hasMoreBreakdown = allTools.length > MAX_VISIBLE_TOOL_BREAKDOWN;
+                  const visibleBreakdown = showAllMcpTools
+                    ? allTools
+                    : allTools.slice(0, MAX_VISIBLE_TOOL_BREAKDOWN);
+                  return (
+                    <>
+                      <div className={`space-y-3 ${showAllMcpTools ? 'max-h-[480px] overflow-y-auto pr-1' : ''}`}>
+                        {visibleBreakdown.map((item) => {
+                          const meta = MCP_TOOL_META[item.tool_name];
+                          const pct =
+                            data.mcp_stats && data.mcp_stats.total_calls > 0
+                              ? Math.round((item.count / data.mcp_stats.total_calls) * 100)
+                              : 0;
+                          return (
+                            <div key={item.tool_name} className="space-y-1.5">
+                              <div className="flex items-center justify-between text-xs">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="font-mono font-semibold text-slate-200 truncate" title={item.tool_name}>
+                                    {item.tool_name}
+                                  </span>
+                                  {meta && (
+                                    <span className="text-[11px] text-slate-400 truncate">
+                                      {meta.label}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2 font-mono text-xs shrink-0">
+                                  <span className="text-slate-400 text-[11px]">{item.user_count}人</span>
+                                  <span className="text-slate-200 font-semibold">{item.count} 次</span>
+                                  <span className="text-slate-400 w-9 text-right">{pct}%</span>
+                                </div>
+                              </div>
+                              <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full ${meta?.barColor || 'bg-violet-500'}`}
+                                  style={{ width: `${Math.max(4, pct)}%` }}
+                                />
+                              </div>
                             </div>
-                            <div className="flex items-center gap-2 font-mono text-xs shrink-0">
-                              <span className="text-slate-400 text-[11px]">{item.user_count}人</span>
-                              <span className="text-slate-200 font-semibold">{item.count} 次</span>
-                              <span className="text-slate-400 w-9 text-right">{pct}%</span>
-                            </div>
-                          </div>
-                          <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
-                            <div
-                              className={`h-full rounded-full ${meta?.barColor || 'bg-violet-500'}`}
-                              style={{ width: `${Math.max(4, pct)}%` }}
-                            />
-                          </div>
+                          );
+                        })}
+                      </div>
+                      {hasMoreBreakdown && (
+                        <div className="mt-3 pt-2.5 border-t border-slate-800/70 flex justify-center">
+                          <button
+                            type="button"
+                            onClick={() => setShowAllMcpTools((prev) => !prev)}
+                            className="px-3 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 border border-slate-700 transition-colors"
+                          >
+                            {showAllMcpTools
+                              ? '收起列表'
+                              : `展开全部（共 ${allTools.length} 个接口）`}
+                          </button>
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             </div>
           </div>

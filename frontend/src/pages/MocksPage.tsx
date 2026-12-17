@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import {
   Plus, Search, ArrowUpFromLine, ArrowDownToLine, Trash2, Edit2, Bot, Sparkles,
   Folder, FolderPlus, ToggleLeft, ToggleRight, GitBranch, Loader2, Globe, Lock,
-  Users, GitFork, Share2, Eye, EyeOff, Check, ChevronDown, ChevronRight, X,
+  Users, GitFork, Share2, Eye, EyeOff, Check, ChevronDown, ChevronLeft, ChevronRight, X,
 } from 'lucide-react';
 import type { MockFolder, MockRule, MockVersion, TeamMockOwner } from '../types';
 import { parseJson } from '../types';
@@ -17,6 +17,9 @@ import JsonViewer from '../components/JsonViewer';
 import { ForkMockModal, CloneFolderModal } from '../components/ForkMockModal';
 
 type ViewTab = 'mine' | 'team';
+
+/** 规则列表每页展示条数 */
+const MOCKS_PAGE_SIZE = 20;
 
 export default function MocksPage() {
   const { confirm, toast } = useDialog();
@@ -33,6 +36,8 @@ export default function MocksPage() {
   const [rules, setRules] = useState<MockRule[]>([]);
   const [folders, setFolders] = useState<MockFolder[]>([]);
   const [loading, setLoading] = useState(true);
+  const [myPage, setMyPage] = useState(1);
+  const [teamPage, setTeamPage] = useState(1);
   const [search, setSearch] = useState('');
   const [showEditor, setShowEditor] = useState(false);
   const [editingRule, setEditingRule] = useState<MockRule | null>(null);
@@ -135,9 +140,12 @@ export default function MocksPage() {
     void loadData();
   }, [loadData]);
 
+  // 仅在切换到团队共享 Tab 时加载，避免首屏同时请求全量团队规则
   useEffect(() => {
-    void loadTeamData(activeTab !== 'team' && teamOwners.length > 0);
-  }, [activeTab, loadTeamData]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (activeTab === 'team') {
+      void loadTeamData(false);
+    }
+  }, [activeTab, loadTeamData]);
 
   const switchTab = (next: ViewTab) => {
     setActiveTab(next);
@@ -165,6 +173,28 @@ export default function MocksPage() {
     if (selectedFolder === 'unfiled') return rule.folder_id === null;
     return rule.folder_id === selectedFolder;
   });
+
+  useEffect(() => {
+    setMyPage(1);
+  }, [selectedFolder, search]);
+
+  useEffect(() => {
+    setTeamPage(1);
+  }, [selectedTeamOwnerId, selectedTeamFolder, teamSearch]);
+
+  const myTotalPages = Math.max(1, Math.ceil(filteredRules.length / MOCKS_PAGE_SIZE));
+  const safeMyPage = Math.min(myPage, myTotalPages);
+  const paginatedMyRules = filteredRules.slice(
+    (safeMyPage - 1) * MOCKS_PAGE_SIZE,
+    safeMyPage * MOCKS_PAGE_SIZE
+  );
+
+  const teamTotalPages = Math.max(1, Math.ceil(teamRules.length / MOCKS_PAGE_SIZE));
+  const safeTeamPage = Math.min(teamPage, teamTotalPages);
+  const paginatedTeamRules = teamRules.slice(
+    (safeTeamPage - 1) * MOCKS_PAGE_SIZE,
+    safeTeamPage * MOCKS_PAGE_SIZE
+  );
 
   const currentFolderObj = typeof selectedFolder === 'number'
     ? folders.find((f) => f.id === selectedFolder) ?? null
@@ -747,7 +777,7 @@ export default function MocksPage() {
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {filteredRules.map((rule) => (
+                  {paginatedMyRules.map((rule) => (
                     <MockRuleCard
                       key={rule.id}
                       rule={rule}
@@ -760,6 +790,14 @@ export default function MocksPage() {
                       onDelete={() => handleDelete(rule.id)}
                     />
                   ))}
+                  {myTotalPages > 1 && (
+                    <ListPagination
+                      currentPage={safeMyPage}
+                      totalPages={myTotalPages}
+                      totalItems={filteredRules.length}
+                      onPageChange={setMyPage}
+                    />
+                  )}
                 </div>
               )}
             </div>
@@ -908,13 +946,21 @@ export default function MocksPage() {
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  {teamRules.map((rule) => (
+                  {paginatedTeamRules.map((rule) => (
                     <TeamMockRuleCard
                       key={rule.id}
                       rule={rule}
                       onFork={(opts) => openForkModal(rule, opts)}
                     />
                   ))}
+                  {teamTotalPages > 1 && (
+                    <ListPagination
+                      currentPage={safeTeamPage}
+                      totalPages={teamTotalPages}
+                      totalItems={teamRules.length}
+                      onPageChange={setTeamPage}
+                    />
+                  )}
                 </div>
               )}
             </div>
@@ -927,8 +973,8 @@ export default function MocksPage() {
         <MockEditor
           rule={editingRule}
           defaultFolderId={defaultFolderId}
-          onClose={() => { setShowEditor(false); void loadData(); void loadTeamData(true); }}
-          onSaved={() => { void loadData(); void loadTeamData(true); }}
+          onClose={() => { setShowEditor(false); void loadData(); if (activeTab === 'team') void loadTeamData(true); }}
+          onSaved={() => { void loadData(); if (activeTab === 'team') void loadTeamData(true); }}
         />
       )}
 
@@ -936,7 +982,7 @@ export default function MocksPage() {
       {showAiGenerate && (
         <AiGenerateModal
           onClose={() => setShowAiGenerate(false)}
-          onGenerated={() => { setShowAiGenerate(false); void loadData(); void loadTeamData(true); }}
+          onGenerated={() => { setShowAiGenerate(false); void loadData(); if (activeTab === 'team') void loadTeamData(true); }}
           folders={folders}
           defaultFolderId={defaultFolderId}
         />
@@ -1148,7 +1194,30 @@ function TeamMockRuleCard({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [previewVersionId, setPreviewVersionId] = useState<number | null>(null);
-  const versions = (rule.versions || []) as MockVersion[];
+  const [loadedVersions, setLoadedVersions] = useState<MockVersion[] | null>(null);
+  const [loadingVersions, setLoadingVersions] = useState(false);
+  const versions = (loadedVersions || rule.versions || []) as MockVersion[];
+
+  const handleTogglePreview = async (versionId: number) => {
+    if (previewVersionId === versionId) {
+      setPreviewVersionId(null);
+      return;
+    }
+    setPreviewVersionId(versionId);
+    const target = versions.find((item) => item.id === versionId);
+    if (target && target.response_body !== undefined) {
+      return;
+    }
+    setLoadingVersions(true);
+    try {
+      const fullVersions = await mocksApi.listVersions(rule.id);
+      setLoadedVersions(fullVersions);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingVersions(false);
+    }
+  };
 
   return (
     <div className="card overflow-hidden hover:border-slate-600 transition-colors">
@@ -1252,7 +1321,7 @@ function TeamMockRuleCard({
                   </span>
                   <button
                     type="button"
-                    onClick={() => setPreviewVersionId(isPreviewOpen ? null : v.id)}
+                    onClick={() => { void handleTogglePreview(v.id); }}
                     className="flex items-center gap-1 px-2 py-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 text-[11px] transition-colors"
                   >
                     {isPreviewOpen ? <EyeOff size={12} /> : <Eye size={12} />}
@@ -1269,7 +1338,14 @@ function TeamMockRuleCard({
                 </div>
                 {isPreviewOpen && (
                   <div className="px-3 pb-3 pt-1 border-t border-slate-800">
-                    <JsonViewer data={parseJson(v.response_body) ?? v.response_body} maxHeight="260px" />
+                    {loadingVersions && v.response_body === undefined ? (
+                      <div className="flex items-center gap-2 py-4 justify-center text-xs text-slate-400">
+                        <Loader2 size={13} className="animate-spin text-cyan-400" />
+                        加载响应数据中...
+                      </div>
+                    ) : (
+                      <JsonViewer data={parseJson(v.response_body) ?? v.response_body} maxHeight="260px" />
+                    )}
                   </div>
                 )}
               </div>
@@ -1464,6 +1540,45 @@ function AiGenerateModal({ onClose, onGenerated, folders, defaultFolderId }: AiG
             </div>
           )}
         </div>
+      </div>
+    </div>
+  );
+}
+
+interface ListPaginationProps {
+  currentPage: number;
+  totalPages: number;
+  totalItems: number;
+  onPageChange: (page: number) => void;
+}
+
+/** 列表底部分页栏 */
+function ListPagination({ currentPage, totalPages, totalItems, onPageChange }: ListPaginationProps) {
+  return (
+    <div className="pt-3 mt-3 border-t border-slate-800/80 flex items-center justify-between text-xs text-slate-400">
+      <span>
+        共 <strong className="font-mono text-slate-200">{totalItems}</strong> 条 · 第{' '}
+        <strong className="font-mono text-slate-200">{currentPage}</strong> / {totalPages} 页
+      </span>
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          disabled={currentPage <= 1}
+          onClick={() => onPageChange(Math.max(1, currentPage - 1))}
+          className="flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+        >
+          <ChevronLeft size={13} />
+          上一页
+        </button>
+        <button
+          type="button"
+          disabled={currentPage >= totalPages}
+          onClick={() => onPageChange(Math.min(totalPages, currentPage + 1))}
+          className="flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+        >
+          下一页
+          <ChevronRight size={13} />
+        </button>
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
 import { Router, Response } from 'express';
 import { requireAuth, AuthRequest } from '../auth';
-import { getDb, backfillStatsRollupIfNeeded, backfillMcpStatsIfNeeded } from '../db';
+import { getDb, backfillStatsRollupIfNeeded, backfillMcpStatsIfNeeded, normalizeHistoricalMcpToolNamesIfNeeded } from '../db';
 
 const router = Router();
 
@@ -28,6 +28,7 @@ router.get('/overview', requireAuth, (req: AuthRequest, res: Response): void => 
   const db = getDb();
   backfillStatsRollupIfNeeded(db);
   backfillMcpStatsIfNeeded(db);
+  normalizeHistoricalMcpToolNamesIfNeeded(db);
 
   const days = Math.min(365, Math.max(7, Number(req.query['days']) || 30));
 

@@ -63,7 +63,7 @@ function enrichRulesWithVersions(
   const placeholders = ruleIds.map(() => '?').join(',');
   const cols = options.includeFullVersions
     ? '*'
-    : 'id, rule_id, name, response_status, response_headers, response_body, created_at, updated_at';
+    : 'id, rule_id, name, response_status, created_at, updated_at';
 
   const allVersions = db.prepare(
     `SELECT ${cols} FROM mock_versions WHERE rule_id IN (${placeholders}) ORDER BY created_at ASC, id ASC`
@@ -483,7 +483,7 @@ router.get('/team', requireAuth, (req: AuthRequest, res: Response): void => {
     filteredRows = filteredRows.filter((r) => Number(r['folder_id']) === parsedFolderId);
   }
 
-  const enriched = enrichRulesWithVersions(filteredRows, { includeFullVersions: true });
+  const enriched = enrichRulesWithVersions(filteredRows);
   const forkedIds = getForkedSourceRuleIds(userId);
 
   const rules = enriched
@@ -964,9 +964,13 @@ router.patch('/:id/visibility', requireAuth, (req: AuthRequest, res: Response): 
 // GET /api/mocks/:id
 router.get('/:id', requireAuth, (req: AuthRequest, res: Response): void => {
   const db = getDb();
-  const rule = db.prepare(
-    'SELECT * FROM mock_rules WHERE id = ? AND user_id = ?'
-  ).get(Number(req.params['id']), req.userId!);
+  const rule = db.prepare(`
+    SELECT mr.id
+    FROM mock_rules mr
+    LEFT JOIN mock_folders mf ON mf.id = mr.folder_id
+    WHERE mr.id = ?
+      AND (mr.user_id = ? OR (mr.is_public = 1 AND (mf.id IS NULL OR mf.is_public = 1)))
+  `).get(Number(req.params['id']), req.userId!);
 
   if (!rule) {
     res.status(404).json({ error: 'Mock rule not found' });
